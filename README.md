@@ -149,19 +149,6 @@ Perplexity (`PPL = exp(loss)`) is logged alongside raw cross-entropy loss every 
   2. Accuracy is binary per token and throws away confidence information. A model that puts 49% probability on the right token and a model that puts 0.01% on it both score "wrong" under accuracy, but they're in very different states of training health — perplexity distinguishes them.
   3. Accuracy under teacher forcing (conditioning on the *true* previous token) doesn't reflect real inference behavior, where the decoder conditions on its *own* previous predictions and errors compound (exposure bias) — this is a limitation shared with perplexity too, see below.
 
-### What perplexity does *not* tell you (be ready to say this in an interview)
-Perplexity is an **intrinsic** metric — it only measures how well the model predicts the *reference* sequence, not whether the sentence it actually generates (via greedy/beam decoding) is fluent, grammatically correct, or means the same thing. Two checkpoints with identical perplexity can produce noticeably different translation quality. That's why production MT pipelines always pair perplexity (a training-time health signal) with **extrinsic, generation-based metrics** computed on decoded output:
-
-| Metric | What it measures | Pros | Cons |
-|---|---|---|---|
-| **BLEU** | n-gram precision overlap with reference(s) | Standard, cheap, widely reported | Insensitive to synonyms/reordering, needs multiple references for fairness, poor correlation with fluency |
-| **chrF / chrF++** | Character n-gram F-score | More robust to morphology-rich languages like Hindi than word-level BLEU | Still surface-level, no semantics |
-| **TER** (Translation Edit Rate) | Minimum edits to turn output into reference | Intuitive ("how much post-editing?") | Same surface-overlap limitation as BLEU |
-| **COMET / BLEURT** | Learned, embedding-based semantic similarity | Correlates much better with human judgment | Needs a pretrained scoring model, heavier compute |
-| **Human evaluation (adequacy/fluency)** | Direct judgment | Gold standard | Expensive, slow, not automatable |
-
-**This project currently reports perplexity only** — a natural next step (and a good thing to flag proactively) is to run beam-search decoding on the validation set and report BLEU/chrF alongside perplexity, since perplexity alone can look good while the decoded sentences still have word-order or repetition issues (visible in a few of the sample translations below).
-
 ---
 
 ## Sample Translations
@@ -184,7 +171,7 @@ The first three are fluent and correct — the fourth (children/park) shows visi
 
 Training was configured for 15 epochs but **diverged into NaN loss around epoch 9–10**, despite gradient norm clipping (`clip=1.0`). Validation loss exploded from `3.47` to `~298` (perplexity effectively `10^134`) and never recovered, even after `ReduceLROnPlateau` cut the learning rate.
 
-**Likely causes** (good interview material):
+**Likely causes** :
 - Gradient clipping was applied *after* `scaler.unscale_(optimizer)` (correct order), but AMP's loss scaling can still let a single bad batch produce `inf`/`NaN` gradients that clipping can't fully neutralize once a `NaN` has propagated into a weight tensor.
 - No warm-up schedule on the learning rate — Transformers are known to be sensitive to a "cold start" at full LR (`5e-4`) without linear warm-up, which is standard in the original paper (Noam schedule) but wasn't used here.
 - `ReduceLROnPlateau` only reacts *after* damage is already visible in validation loss — it doesn't prevent a mid-epoch collapse.
@@ -192,16 +179,6 @@ Training was configured for 15 epochs but **diverged into NaN loss around epoch 
 **What saved the run:** checkpointing on best validation loss meant the epoch-9 weights (before divergence) were preserved and are what `predict_sentence` loads — the final saved model is *not* the last epoch, it's the best one.
 
 **Fix for next iteration:** add LR warm-up (e.g., linear warm-up over the first 4,000 steps as in the original Transformer paper), and/or lower the peak LR, and/or clip more aggressively (e.g., `0.5`).
-
----
-
-## Limitations & Future Work
-
-- **No extrinsic MT metric (BLEU/chrF/COMET)** is currently computed — only training-time perplexity. Adding beam-search decoding + BLEU/chrF on the validation set is the top priority.
-- **Greedy decoding only** at inference; beam search would likely improve fluency, especially on longer sentences.
-- **No LR warm-up**, which is the probable root cause of the epoch-9 divergence.
-- **Exposure bias**: teacher forcing during training doesn't match autoregressive generation at inference — scheduled sampling or sequence-level training (e.g., minimum risk training) would help close this gap.
-- **Single-reference evaluation**: even once BLEU is added, one reference per sentence underestimates quality, since Hindi permits many valid phrasings.
 
 ---
 
